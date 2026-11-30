@@ -213,7 +213,13 @@ that reports honestly when the platform cannot perform it.
 | Long press (0.45s) | anywhere | 2× speed while held |
 | Pinch | anywhere | Fit / fill |
 | Two-finger tap | anywhere | Play / pause |
-| Scroll wheel, arrow keys, space, `F` | macOS | The same actions |
+
+On macOS the player takes Mac input instead of touch gestures: a click shows or
+hides the controls, a double-click or `F` toggles full screen, space plays or
+pauses and ← → skip ∓10s. Drags, trackpad scrolls and pinches are left to
+AppKit, and the player offers no volume gesture or volume rail at all: a Mac
+sets its volume with its own keys. `PlayerManager.volume` still sets the
+player's level for a host that wants it.
 
 Rails are anchored to the half the finger starts in and stay there for the life
 of the touch, so a diagonal drag never switches control mid-gesture.

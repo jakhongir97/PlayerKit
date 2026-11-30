@@ -1001,12 +1001,18 @@ final class GestureCapabilityFreshnessTests: XCTestCase {
         manager.volumeControl.backendProvider = { backend }
 
         let resolved = manager.resolvedGeometry(for: surface)
+        #if os(macOS)
+        // A Mac has no volume gesture at all, backend or not.
+        XCTAssertEqual(resolved.capabilities.volume, .unavailable(.notSupportedOnPlatform))
+        XCTAssertNil(resolved.kind(forSide: .trailing))
+        #else
         XCTAssertTrue(resolved.capabilities.volume.isAvailable)
         XCTAssertEqual(
             resolved.kind(forSide: .trailing),
             .volume,
             "The rail the surface draws must reflect the backend that exists now"
         )
+        #endif
     }
 
     /// The router reads the cached geometry during a touch, so the cache has to
@@ -1022,7 +1028,11 @@ final class GestureCapabilityFreshnessTests: XCTestCase {
 
         manager.touchesBegan(at: CGPoint(x: 700, y: 200), touchCount: 1, source: .touch)
 
+        #if os(macOS)
+        XCTAssertNil(manager.geometry.kind(forSide: .trailing), "No volume rail on a Mac")
+        #else
         XCTAssertEqual(manager.geometry.kind(forSide: .trailing), .volume)
+        #endif
     }
 
     /// A host that turned the gesture off must not have it quietly reinstated by

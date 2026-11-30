@@ -13,12 +13,6 @@ enum PinchPhase: Equatable {
     case cancelled
 }
 
-enum ScrollPhase: Equatable {
-    case began
-    case changed
-    case ended
-}
-
 #if canImport(UIKit)
 
 /// The only platform bridge in the gesture layer.
@@ -167,31 +161,32 @@ struct GestureTouchHost: UIViewRepresentable {
 
 /// The desktop bridge.
 ///
-/// macOS gets genuinely working input rather than the `#else` stub the old
-/// gesture code compiled: scroll wheel drives the rails, `magnify(with:)` drives
-/// fit/fill, and the keyboard is the real discoverability story on a machine
-/// with no touchscreen to swipe.
+/// A Mac plays video the Mac way, not with a phone's gestures: a click shows or
+/// hides the controls, a double-click toggles full screen (as in QuickTime and
+/// the TV app), Space plays or pauses and ← → skip. Mouse drags, trackpad
+/// scrolls and pinches are not read here at all, so they never scrub, change
+/// the volume or switch fit/fill, and a scroll reaches the views behind the
+/// player as it would anywhere else on a Mac.
 final class PlayerKitPointerHostView: NSView {
 
     weak var manager: GestureManager?
     var onWindowChange: ((NSWindow?) -> Void)?
 
-    private var scrollAccumulator: CGSize = .zero
-    private var isScrolling = false
-    private var magnificationScale: CGFloat = 1
+    /// The controls a single click is about to show, held for one double-click
+    /// interval (see `mouseUp`).
+    private var pendingReveal: GestureCancellable?
+    private weak var observedFullScreenWindow: NSWindow?
+    /// When the observed window began a full screen transition that has not
+    /// finished yet; nil while none is in flight.
+    private var fullScreenTransitionStartedAt: TimeInterval?
 
     override var acceptsFirstResponder: Bool { true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        cancelPendingReveal()
+        observeFullScreenTransitions()
         onWindowChange?(window)
-    }
-
-    private func location(_ event: NSEvent) -> CGPoint {
-        let point = convert(event.locationInWindow, from: nil)
-        // AppKit's origin is bottom-left; every geometry calculation in this
-        // layer is top-left, like the touch platforms.
-        return CGPoint(x: point.x, y: bounds.height - point.y)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -199,61 +194,37 @@ final class PlayerKitPointerHostView: NSView {
         // control. An intentional click on the video is the point at which its
         // keyboard shortcuts become active.
         window?.makeFirstResponder(self)
-        manager?.touchesBegan(at: location(event), touchCount: 1, source: .pointer)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        manager?.touchesMoved(to: location(event), touchCount: 1)
+        // The second press of a double-click: the controls its first click was
+        // about to show must not appear under it.
+        if event.clickCount >= 2 {
+            cancelPendingReveal()
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
-        manager?.touchesEnded(at: location(event), touchCount: 1)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        manager?.touchesCancelled()
-    }
-
-    override func magnify(with event: NSEvent) {
-        switch event.phase {
-        case .began:
-            magnificationScale = 1
-            manager?.pinchChanged(scale: magnificationScale, phase: .began)
-            magnificationScale = max(magnificationScale + event.magnification, 0.01)
-            manager?.pinchChanged(scale: magnificationScale, phase: .changed)
-        case .ended:
-            magnificationScale = max(magnificationScale + event.magnification, 0.01)
-            manager?.pinchChanged(scale: magnificationScale, phase: .changed)
-            manager?.pinchChanged(scale: magnificationScale, phase: .ended)
-            magnificationScale = 1
-        case .cancelled:
-            manager?.pinchChanged(scale: magnificationScale, phase: .cancelled)
-            magnificationScale = 1
+        guard let manager else { return }
+        switch event.clickCount {
+        case 1:
+            if manager.areControlsVisibleProvider?() ?? false {
+                // Hiding takes the controls' hit testing with them at once, so
+                // the second click of a double-click still lands here.
+                cancelPendingReveal()
+                manager.toggleControls()
+            } else {
+                // Showing waits one double-click interval. Controls that came up
+                // under the second click would take it — a seek on the scrubber,
+                // Close in the corner — instead of the full screen it asked for.
+                cancelPendingReveal()
+                pendingReveal = manager.clock.schedule(after: NSEvent.doubleClickInterval) { [weak self] in
+                    self?.pendingReveal = nil
+                    self?.manager?.toggleControls()
+                }
+            }
+        case 2:
+            toggleWindowFullScreen()
         default:
-            // NSEvent reports an incremental magnification delta, unlike
-            // UIPinchGestureRecognizer.scale. Accumulate it across the gesture
-            // before applying the shared fit/fill thresholds.
-            magnificationScale = max(magnificationScale + event.magnification, 0.01)
-            manager?.pinchChanged(scale: magnificationScale, phase: .changed)
+            break
         }
-    }
-
-    override func scrollWheel(with event: NSEvent) {
-        let phase: ScrollPhase
-        if event.phase == .began || !isScrolling {
-            phase = .began
-            isScrolling = true
-        } else if event.phase == .ended || event.momentumPhase == .ended {
-            phase = .ended
-            isScrolling = false
-        } else {
-            phase = .changed
-        }
-        manager?.scrollWheel(
-            at: location(event),
-            delta: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY),
-            phase: phase
-        )
     }
 
     override func keyDown(with event: NSEvent) {
@@ -265,11 +236,69 @@ final class PlayerKitPointerHostView: NSView {
         case 49: manager.twoFingerTap()                        // space
         case 123: manager.skipBackward()                       // ←
         case 124: manager.skipForward()                        // →
-        case 126: manager.nudge(.volume, .increment)           // ↑
-        case 125: manager.nudge(.volume, .decrement)           // ↓
-        case 3: manager.toggleZoom()                           // F
+        case 3:                                                // F
+            // A held key repeats; full screen must not bounce in and out.
+            if !event.isARepeat { toggleWindowFullScreen() }
+        // ↑ ↓ set no volume on a Mac player; taken here so they do not beep.
+        case 125, 126: break
         default: super.keyDown(with: event)
         }
+    }
+
+    /// The same window the player's own full screen button toggles. Like every
+    /// other action it is refused while the player is locked, and it never
+    /// starts a second transition while AppKit is still animating the first.
+    func toggleWindowFullScreen() {
+        guard let manager, manager.allowsFullScreenToggle() else { return }
+        guard let target = PlayerKitMacWindowOwnership.fullscreenTarget(for: window) else { return }
+        if let startedAt = fullScreenTransitionStartedAt,
+           manager.clock.now - startedAt < Self.fullScreenTransitionTimeout {
+            return
+        }
+        PlayerKitMacFullscreenSupport.prepareForFullscreen(target)
+        target.toggleFullScreen(nil)
+    }
+
+    /// AppKit announces when a transition ends but not when one fails; past
+    /// this a transition that never reported back no longer blocks the next.
+    static let fullScreenTransitionTimeout: TimeInterval = 5
+
+    private func cancelPendingReveal() {
+        pendingReveal?.cancel()
+        pendingReveal = nil
+    }
+
+    private func observeFullScreenTransitions() {
+        let target = PlayerKitMacWindowOwnership.fullscreenTarget(for: window)
+        guard observedFullScreenWindow !== target else { return }
+        let center = NotificationCenter.default
+        if let previous = observedFullScreenWindow {
+            for name in Self.fullScreenTransitionNames {
+                center.removeObserver(self, name: name, object: previous)
+            }
+        }
+        observedFullScreenWindow = target
+        fullScreenTransitionStartedAt = nil
+        guard let target else { return }
+        center.addObserver(self, selector: #selector(fullScreenTransitionWillBegin(_:)), name: NSWindow.willEnterFullScreenNotification, object: target)
+        center.addObserver(self, selector: #selector(fullScreenTransitionWillBegin(_:)), name: NSWindow.willExitFullScreenNotification, object: target)
+        center.addObserver(self, selector: #selector(fullScreenTransitionDidFinish(_:)), name: NSWindow.didEnterFullScreenNotification, object: target)
+        center.addObserver(self, selector: #selector(fullScreenTransitionDidFinish(_:)), name: NSWindow.didExitFullScreenNotification, object: target)
+    }
+
+    private static let fullScreenTransitionNames: [Notification.Name] = [
+        NSWindow.willEnterFullScreenNotification,
+        NSWindow.willExitFullScreenNotification,
+        NSWindow.didEnterFullScreenNotification,
+        NSWindow.didExitFullScreenNotification,
+    ]
+
+    @objc private func fullScreenTransitionWillBegin(_ notification: Notification) {
+        fullScreenTransitionStartedAt = manager?.clock.now ?? 0
+    }
+
+    @objc private func fullScreenTransitionDidFinish(_ notification: Notification) {
+        fullScreenTransitionStartedAt = nil
     }
 
     static func hasReservedShortcutModifier(_ flags: NSEvent.ModifierFlags) -> Bool {

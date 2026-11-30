@@ -242,8 +242,8 @@ struct GestureGeometry: Equatable {
     /// what the platform can actually do.
     ///
     /// When brightness is unavailable, *both* halves drive volume rather than
-    /// leaving half the screen inert. That is the macOS story, and it is why the
-    /// coach shows one lesson there instead of two.
+    /// leaving half the screen inert. (On macOS volume is unavailable too, so
+    /// neither half drives anything there.)
     func kind(forSide side: RailSide) -> GestureKind? {
         let brightnessSide: RailSide = railMapping == .brightnessLeading ? .leading : .trailing
         let nominal: GestureKind = side == brightnessSide ? .brightness : .volume

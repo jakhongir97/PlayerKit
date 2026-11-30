@@ -495,46 +495,14 @@ extension GestureManager {
         twoFingerTap()
     }
 
-    // MARK: - Scroll wheel (macOS)
-
-    /// The first reachable desktop path to volume. On a machine with no
-    /// touchscreen the old layer offered none at all.
-    func scrollWheel(at location: CGPoint, delta: CGSize, phase: ScrollPhase) {
-        guard configuration.isEnabled, !isLocked() else { return }
-        if phase == .began { refreshCapabilities() }
-        guard abs(delta.height) >= 1 else { return }
-        guard let side = geometry.railSide(for: location),
-              let kind = geometry.kind(forSide: side),
-              let control = control(for: kind),
-              control.availability.isAvailable else { return }
-
-        if phase == .began || scrollRailKind != kind {
-            control.refreshBaseline()
-            scrollRailKind = kind
-            scrollRailSide = side
+    /// Whether the pointer host may toggle full screen. Refused while the
+    /// player is locked, with the same "Locked" feedback as every other action.
+    func allowsFullScreenToggle() -> Bool {
+        guard !isLocked() else {
+            emit(.blocked(.zoom))
+            return false
         }
-
-        let step = Double(delta.height) / Double(geometry.fullRangeTravel)
-        let next = min(max(control.readLevel() + step, 0), 1)
-        control.setLevel(next)
-        presentRail(kind: kind, side: side, unit: next, isArmed: false, isPinned: next <= 0 || next >= 1)
-
-        scrollIdleToken?.cancel()
-        if phase == .ended {
-            endScrollRail()
-        } else {
-            scrollIdleToken = clock.schedule(after: 0.70) { [weak self] in
-                self?.endScrollRail()
-            }
-        }
-    }
-
-    private func endScrollRail() {
-        scrollIdleToken?.cancel()
-        scrollIdleToken = nil
-        scrollRailKind = nil
-        scrollRailSide = nil
-        hudModel.beginDwell()
+        return true
     }
 
     func applyZoomPublic(fill: Bool) {

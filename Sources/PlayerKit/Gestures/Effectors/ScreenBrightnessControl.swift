@@ -56,9 +56,8 @@ final class ScreenBrightnessControl: OutputLevelControlling {
             if isOnExternalDisplay { return .unavailable(.externalDisplay) }
             return .available
             #else
-            // No public API sets display brightness on macOS. Reporting this
-            // honestly is what makes both halves of a Mac window drive volume
-            // instead of leaving half the picture inert.
+            // No public API sets display brightness on macOS, and a Mac player
+            // has no brightness or volume rail at all.
             return .unavailable(.notSupportedOnPlatform)
             #endif
         }

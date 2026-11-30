@@ -339,8 +339,6 @@ final class UIAuditRegressionTests: XCTestCase {
         XCTAssertFalse(manager.classifier.isActive)
         XCTAssertFalse(manager.scrub.isActive)
         XCTAssertFalse(manager.speedHold.isEngaged)
-        XCTAssertNil(manager.scrollRailKind)
-        XCTAssertNil(manager.scrollIdleToken)
         XCTAssertNil(manager.coach.stage)
         XCTAssertNil(manager.hudModel.hud)
         XCTAssertEqual(speeds.last, 1)

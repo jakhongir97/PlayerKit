@@ -95,10 +95,6 @@ public class GestureManager: ObservableObject {
     var holdToken: GestureCancellable?
     /// Latched pinch direction, so hysteresis has something to compare against.
     var lastZoomFill: Bool?
-    /// Scroll-wheel rail state (macOS).
-    var scrollRailKind: GestureKind?
-    var scrollRailSide: RailSide?
-    var scrollIdleToken: GestureCancellable?
     @Published var isZoomFilled = false
 
     private let assistiveObserver = AssistiveTechnologyObserver()
@@ -225,9 +221,19 @@ public class GestureManager: ObservableObject {
             return capabilities
         }
         var capabilities = GestureCapabilities()
+        #if os(macOS)
+        // A Mac sets its volume with its own keys and menu bar. The touch rails
+        // (resting affordance, live rail HUD, the "swipe here for volume" nudge
+        // and the VoiceOver volume actions) read as clutter there and are gone.
+        // `PlayerManager.volume` still sets the player's level for a host.
+        capabilities.volume = configuration.isVolumeGestureEnabled
+            ? .unavailable(.notSupportedOnPlatform)
+            : .unavailable(.disabledByHost)
+        #else
         capabilities.volume = configuration.isVolumeGestureEnabled
             ? activeVolumeControl.availability
             : .unavailable(.disabledByHost)
+        #endif
         capabilities.brightness = brightnessControl.availability
         capabilities.scrub = configuration.isScrubGestureEnabled
             ? (seekableRangeProvider?() != nil ? .available : .unavailable(.notSeekable))
@@ -429,10 +435,6 @@ public class GestureManager: ObservableObject {
             onZoom?(0.5)
             isZoomFilled = false
         }
-        scrollIdleToken?.cancel()
-        scrollIdleToken = nil
-        scrollRailKind = nil
-        scrollRailSide = nil
         coach.reset()
         confusion.resetSession()
         hudModel.clearImmediately()

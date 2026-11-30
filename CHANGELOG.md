@@ -6,14 +6,24 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Changed
+- macOS takes Mac input instead of touch gestures. A click toggles the controls
+  (showing them waits one double-click interval, so the second click of a
+  double-click never lands on a control), a double-click or `F` toggles full
+  screen (refused while locked), space plays or pauses and
+  ← → skip. Mouse drags, trackpad scrolls and pinches are no longer read: they
+  no longer scrub, change the volume or switch fit/fill, and a scroll reaches
+  the views behind the player. The volume gesture is unavailable on macOS
+  (`.notSupportedOnPlatform`), so its resting rails, rail HUD, confusion nudge,
+  ↑ ↓ shortcut and VoiceOver volume actions are gone there. iOS is unchanged.
+
 ### Added
 - Reworked gesture layer. The volume and brightness swipes now cover a full half
   of the picture at full height instead of roughly a fifth of the surface, are
   axis-locked, and have an on-screen HUD again — `FeedbackView` had been deleted
   with nothing replacing it, so those gestures were producing no feedback at all.
 - New gestures: horizontal drag-to-scrub with fine-scrub tiers, long-press for
-  2× speed, two-finger tap for play/pause, and on macOS a scroll wheel and
-  keyboard shortcuts — the first working desktop path to volume.
+  2× speed and two-finger tap for play/pause.
 - First-run gesture walkthrough with a ghost fingertip beside each rail, plus a
   resting affordance, arm-on-contact probing and a confusion nudge. Re-runnable
   via `PlayerManager.showGestureCoach()`; configurable through

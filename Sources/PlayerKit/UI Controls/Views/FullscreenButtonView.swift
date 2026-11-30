@@ -145,7 +145,7 @@ struct PlayerKitMacFullscreenTransitionState: Equatable {
 }
 
 @MainActor
-private enum PlayerKitMacFullscreenSupport {
+enum PlayerKitMacFullscreenSupport {
     static func prepareForFullscreen(_ window: NSWindow) {
         window.collectionBehavior = window.collectionBehavior.union([.fullScreenPrimary])
         window.styleMask = window.styleMask.union([.resizable])
