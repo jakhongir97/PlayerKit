@@ -283,6 +283,12 @@ final class PlayerKitProtectedContentView: NSView {
         subviews.filter { $0 !== captureShieldView }
     }
 
+    /// Every live host. The player view is one `NSView` per backend, and every
+    /// `PlayerView` a host app keeps alive observes the same `PlayerManager`, so
+    /// several hosts can be handed that one view. They settle who shows it here.
+    private static let liveHosts = NSHashTable<PlayerKitProtectedContentView>.weakObjects()
+    private weak var observedWindow: NSWindow?
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         configure()
@@ -293,9 +299,19 @@ final class PlayerKitProtectedContentView: NSView {
         configure()
     }
 
+    /// Hands this host the player view to show.
+    ///
+    /// The view moves here at once unless it is on screen in another host and
+    /// this one is not: a host that is in no window, in a closed or minimised
+    /// one, or hidden never takes the picture away from the window the viewer
+    /// is watching. SwiftUI keeps such hosts alive and keeps updating them with
+    /// the shared manager's next player, and taking the view there left the
+    /// visible player black while its audio played on. A host deferred here
+    /// takes the view when it is attached to a window (``viewDidMoveToWindow()``)
+    /// or once the host showing it stops doing so (``rehome(_:)``).
     func setProtectedContentView(_ contentView: NSView?) {
         guard protectedContentView !== contentView else {
-            adoptProtectedContentIfOrphaned()
+            if let contentView { Self.rehome(contentView) }
             return
         }
 
@@ -309,15 +325,20 @@ final class PlayerKitProtectedContentView: NSView {
         // superview it currently has took the video straight back out of the
         // live host, leaving a `PlayerKitProtectedContentView` whose only
         // content is its own black backing layer.
-        if protectedContentView?.superview === self {
-            protectedContentView?.isHidden = false
-            protectedContentView?.removeFromSuperview()
+        let releasedView = protectedContentView?.superview === self ? protectedContentView : nil
+        if let releasedView {
+            releasedView.isHidden = false
+            releasedView.removeFromSuperview()
         }
 
         protectedContentView = contentView
 
-        guard let contentView else { return }
-        install(contentView)
+        if let contentView, contentView.superview !== self,
+           isPresenting || !Self.isPresented(contentView) {
+            install(contentView)
+        }
+        // Another host may still be waiting to show the view this one let go.
+        if let releasedView { Self.rehome(releasedView) }
     }
 
     func setCaptureMessage(_ message: String) {
@@ -333,16 +354,39 @@ final class PlayerKitProtectedContentView: NSView {
 
     override func layout() {
         super.layout()
-        adoptProtectedContentIfOrphaned()
+        if let protectedContentView { Self.rehome(protectedContentView) }
         raiseCaptureShield()
     }
 
-    /// Passive recovery: re-adopt the player view only when nothing else owns
-    /// it. Adopting unconditionally here would let a host that SwiftUI has not
-    /// dismantled yet steal the video back out of the one that just took it.
-    private func adoptProtectedContentIfOrphaned() {
-        guard let contentView = protectedContentView, contentView.superview == nil else { return }
-        install(contentView)
+    /// Whether this host is where a viewer can see the picture: in a window
+    /// that is on screen (on any Space, however covered) and not hidden.
+    private var isPresenting: Bool {
+        guard let window, window.isVisible else { return false }
+        return !isHiddenOrHasHiddenAncestor
+    }
+
+    /// Whether `contentView` sits in a host a viewer can see. Judged by its host
+    /// rather than the view itself, which `.blackOutVideo` hides on purpose.
+    private static func isPresented(_ contentView: NSView) -> Bool {
+        guard let host = contentView.superview as? PlayerKitProtectedContentView else {
+            return false
+        }
+        return host.isPresenting
+    }
+
+    /// Passive recovery: moves the player view only when no viewer can see it
+    /// where it is — orphaned, or left in a host that is no longer on screen —
+    /// and then to a host that is on screen if one wants it. Taking it
+    /// unconditionally would let a host that SwiftUI has not dismantled yet
+    /// steal the video back out of the one that just took it.
+    private static func rehome(_ contentView: NSView) {
+        guard !isPresented(contentView) else { return }
+        let candidates = liveHosts.allObjects.filter { $0.protectedContentView === contentView }
+        if let presenter = candidates.first(where: \.isPresenting) {
+            if contentView.superview !== presenter { presenter.install(contentView) }
+        } else if contentView.superview == nil, let host = candidates.first {
+            host.install(contentView)
+        }
     }
 
     private func install(_ contentView: NSView) {
@@ -366,9 +410,63 @@ final class PlayerKitProtectedContentView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateWindowProtection()
+        observeWindowVisibility()
+        guard let contentView = protectedContentView else { return }
+        if window != nil {
+            // The host SwiftUI attached last is the one it is about to show, as
+            // when a new player window replaces an old one.
+            if contentView.superview !== self { install(contentView) }
+        } else {
+            // Left its window holding the picture: let a host on screen take it.
+            Self.rehome(contentView)
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        if let protectedContentView { Self.rehome(protectedContentView) }
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if let protectedContentView { Self.rehome(protectedContentView) }
+    }
+
+    /// A window that closes, minimises, or comes back changes whether its hosts
+    /// are on screen without moving or relaying them out.
+    private func observeWindowVisibility() {
+        guard observedWindow !== window else { return }
+        let center = NotificationCenter.default
+        if let previous = observedWindow {
+            center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: previous)
+            center.removeObserver(self, name: NSWindow.willCloseNotification, object: previous)
+        }
+        observedWindow = window
+        guard let window else { return }
+        center.addObserver(
+            self,
+            selector: #selector(windowVisibilityDidChange(_:)),
+            name: NSWindow.didChangeOcclusionStateNotification,
+            object: window
+        )
+        center.addObserver(
+            self,
+            selector: #selector(windowVisibilityDidChange(_:)),
+            name: NSWindow.willCloseNotification,
+            object: window
+        )
+    }
+
+    @objc private func windowVisibilityDidChange(_ notification: Notification) {
+        // `willClose` arrives while the window is still visible.
+        Task { @MainActor [weak self] in
+            guard let contentView = self?.protectedContentView else { return }
+            Self.rehome(contentView)
+        }
     }
 
     private func configure() {
+        Self.liveHosts.add(self)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
 

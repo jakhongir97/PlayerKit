@@ -82,5 +82,126 @@ final class ProtectedContentHandoverTests: XCTestCase {
 
         XCTAssertEqual(content.superview, host, "the host should re-adopt a player view nothing else owns")
     }
+
+    // MARK: - Hosts that are not on screen
+
+    private var openWindows: [NSWindow] = []
+
+    override func tearDown() {
+        openWindows.forEach { $0.orderOut(nil) }
+        openWindows.removeAll()
+        super.tearDown()
+    }
+
+    private func makeVisibleWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.sharingType = .readOnly
+        window.orderFront(nil)
+        openWindows.append(window)
+        return window
+    }
+
+    private func mount(_ host: PlayerKitProtectedContentView, in window: NSWindow) {
+        host.frame = window.contentLayoutRect
+        window.contentView?.addSubview(host)
+    }
+
+    /// The black player with audio on 2026-12-01: the video layer left every
+    /// window a second into playback. A `PlayerView` that SwiftUI kept alive
+    /// out of any window still observes the shared manager, is updated with the
+    /// new player, and took its view out of the window being watched.
+    func testAHostInNoWindowCannotTakeThePictureFromOneOnScreen() {
+        let content = NSView(frame: .zero)
+        let window = makeVisibleWindow()
+        let visible = PlayerKitProtectedContentView(frame: .zero)
+        visible.setProtectedContentView(content)
+        mount(visible, in: window)
+        XCTAssertTrue(window.isVisible, "precondition: the window is on screen")
+        XCTAssertEqual(content.superview, visible)
+
+        let stale = PlayerKitProtectedContentView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        stale.setProtectedContentView(content)
+        stale.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(content.superview, visible, "a host in no window took the picture out of the window being watched")
+        XCTAssertTrue(content.window === window)
+    }
+
+    /// SwiftUI hides a view it is not showing instead of dismantling it.
+    func testAHiddenHostCannotTakeThePictureFromOneOnScreen() {
+        let content = NSView(frame: .zero)
+        let window = makeVisibleWindow()
+        let visible = PlayerKitProtectedContentView(frame: .zero)
+        visible.setProtectedContentView(content)
+        mount(visible, in: window)
+
+        let hidden = PlayerKitProtectedContentView(frame: .zero)
+        hidden.isHidden = true
+        mount(hidden, in: window)
+        hidden.setProtectedContentView(content)
+
+        XCTAssertEqual(content.superview, visible, "a hidden host took the picture from the visible one")
+    }
+
+    /// A new player window still takes the picture from the one it replaces.
+    func testAHostAttachedToAWindowTakesThePicture() {
+        let content = NSView(frame: .zero)
+        let oldWindow = makeVisibleWindow()
+        let old = PlayerKitProtectedContentView(frame: .zero)
+        old.setProtectedContentView(content)
+        mount(old, in: oldWindow)
+
+        // SwiftUI makes the new host before it is in a window.
+        let incoming = PlayerKitProtectedContentView(frame: .zero)
+        incoming.setProtectedContentView(content)
+        XCTAssertEqual(content.superview, old, "a host in no window waits")
+
+        mount(incoming, in: makeVisibleWindow())
+        XCTAssertEqual(content.superview, incoming, "the host SwiftUI just attached shows the picture")
+    }
+
+    /// When the host showing the picture leaves its window, a host still on
+    /// screen takes it back instead of the picture staying nowhere.
+    func testThePictureReturnsToTheHostOnScreenWhenItsHolderLeavesItsWindow() {
+        let content = NSView(frame: .zero)
+        let window = makeVisibleWindow()
+        let onScreen = PlayerKitProtectedContentView(frame: .zero)
+        onScreen.setProtectedContentView(content)
+        mount(onScreen, in: window)
+
+        let other = PlayerKitProtectedContentView(frame: .zero)
+        other.setProtectedContentView(content)
+        mount(other, in: makeVisibleWindow())
+        XCTAssertEqual(content.superview, other, "precondition: the last attached host holds the picture")
+
+        other.removeFromSuperview()
+
+        XCTAssertEqual(content.superview, onScreen, "the picture was left in a host no viewer can see")
+        XCTAssertTrue(content.window === window)
+    }
+
+    /// Hiding the holder hands the picture to a visible host that wants it.
+    func testHidingTheHolderHandsThePictureToAVisibleHost() {
+        let content = NSView(frame: .zero)
+        let window = makeVisibleWindow()
+        let visible = PlayerKitProtectedContentView(frame: .zero)
+        mount(visible, in: window)
+        visible.setProtectedContentView(content)
+
+        let holder = PlayerKitProtectedContentView(frame: .zero)
+        mount(holder, in: window)
+        holder.setProtectedContentView(content)
+        XCTAssertEqual(content.superview, holder, "precondition: the visible host that asked last holds it")
+
+        holder.isHidden = true
+
+        XCTAssertEqual(content.superview, visible)
+    }
 }
 #endif
