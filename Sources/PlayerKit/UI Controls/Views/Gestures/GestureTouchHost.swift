@@ -217,7 +217,11 @@ final class PlayerKitPointerHostView: NSView {
                 cancelPendingReveal()
                 pendingReveal = manager.clock.schedule(after: NSEvent.doubleClickInterval) { [weak self] in
                     self?.pendingReveal = nil
-                    self?.manager?.toggleControls()
+                    // A show, never a toggle: a key pressed meanwhile may already
+                    // have brought the controls up, and toggling would hide them.
+                    guard let manager = self?.manager,
+                          manager.areControlsVisibleProvider?() != true else { return }
+                    manager.toggleControls()
                 }
             }
         case 2:
@@ -232,6 +236,10 @@ final class PlayerKitPointerHostView: NSView {
             return super.keyDown(with: event)
         }
         guard let manager else { return super.keyDown(with: event) }
+        if [49, 123, 124, 3, 125, 126].contains(event.keyCode) {
+            // A handled key supersedes a click's pending reveal.
+            cancelPendingReveal()
+        }
         switch event.keyCode {
         case 49: manager.twoFingerTap()                        // space
         case 123: manager.skipBackward()                       // ←
